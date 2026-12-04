@@ -349,7 +349,7 @@ def _get_mellea_session():
         if api_key:
             os.environ.setdefault("OPENAI_API_KEY", api_key)
 
-        backend = LiteLLMBackend(model_id="openai/gpt-3.5-turbo")
+        backend = LiteLLMBackend(model_id="openai/gpt-5.4-nano")
         _mellea_session = MelleaSession(backend)
     return _mellea_session
 
