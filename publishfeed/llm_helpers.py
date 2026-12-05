@@ -16,18 +16,27 @@ from mellea.stdlib.sampling import RejectionSamplingStrategy
 from validators import no_first_person_pronouns
 
 _mellea_session = None
+LLM_ERROR_TAG = "LLM_SUMMARIZATION_ERROR"
+DEFAULT_OPENAI_MODEL_ID = "openai/gpt-5.4-nano"
+
+
+def _get_model_id():
+    """Return the configured LiteLLM model ID for summarization."""
+    return os.environ.get("OPENAI_MODEL_ID", DEFAULT_OPENAI_MODEL_ID)
 
 
 def load_openai_key():
-    """Load OpenAI API key from file or environment variable."""
+    """Load OpenAI API key from file, environment variable, or SSM."""
     key_file_path = os.path.join(os.path.dirname(__file__), "openai_key.txt")
 
     if os.path.exists(key_file_path):
         with open(key_file_path, "r", encoding="utf-8") as f:
-            return f.read().strip()
+            file_key = f.read().strip()
+            if file_key:
+                return file_key
 
     # Fallback to environment variable
-    env_key = os.environ.get("OPENAI_KEY")
+    env_key = os.environ.get("OPENAI_KEY") or os.environ.get("OPENAI_API_KEY")
     if env_key:
         return env_key
 
@@ -39,7 +48,7 @@ def load_openai_key():
         response = ssm.get_parameter(Name=parameter_name, WithDecryption=True)
         return response['Parameter']['Value']
     except Exception as e:
-        # logging.warning(f"Could not load OpenAI key from SSM: {e}")
+        logging.warning("Could not load OpenAI key from SSM: %s", str(e))
         return None
 
 
@@ -348,8 +357,12 @@ def _get_mellea_session():
         api_key = load_openai_key()
         if api_key:
             os.environ.setdefault("OPENAI_API_KEY", api_key)
+        elif not os.environ.get("OPENAI_API_KEY"):
+            raise RuntimeError(
+                "OpenAI API key not found in openai_key.txt, environment, or SSM."
+            )
 
-        backend = LiteLLMBackend(model_id="openai/gpt-5.4-nano")
+        backend = LiteLLMBackend(model_id=_get_model_id())
         _mellea_session = MelleaSession(backend)
     return _mellea_session
 
@@ -363,6 +376,7 @@ def summarize_text(text, max_tokens=100, max_retries=3):
     if not text:
         return ""
 
+    model_id = _get_model_id()
     try:
         session = _get_mellea_session()
 
@@ -399,8 +413,22 @@ Article:
             model_options={"max_tokens": max_tokens, "temperature": 0.8},
         )
 
-        return str(result.value).strip() if result.value else ""
+        summary = str(result.value).strip() if result and result.value else ""
+        if not summary:
+            logging.error(
+                "%s model=%s: LLM returned an empty summary after %d retries",
+                LLM_ERROR_TAG,
+                model_id,
+                max_retries,
+            )
+        return summary
 
     except Exception as e:
-        logging.error("LLM summarization failed: %s", str(e))
+        logging.error(
+            "%s model=%s: LLM summarization failed: %s",
+            LLM_ERROR_TAG,
+            model_id,
+            str(e),
+            exc_info=True,
+        )
         return ""

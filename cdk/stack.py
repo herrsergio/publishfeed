@@ -1,5 +1,8 @@
 from aws_cdk import (
     Stack,
+    CfnOutput,
+    aws_cloudwatch as cloudwatch,
+    aws_cloudwatch_actions as cloudwatch_actions,
     aws_dynamodb as dynamodb,
     aws_lambda as _lambda,
     aws_ssm as ssm,
@@ -7,6 +10,8 @@ from aws_cdk import (
     aws_events_targets as targets,
     aws_logs as logs,
     aws_s3 as s3,
+    aws_sns as sns,
+    aws_sns_subscriptions as sns_subscriptions,
     Duration,
     RemovalPolicy,
 )
@@ -115,3 +120,76 @@ class RssFeedStack(Stack):
             schedule=events.Schedule.rate(Duration.hours(2))
         )
         rule_publish.add_target(targets.LambdaFunction(self.publish_function))
+
+        # Alerting: SNS Topic + Email Subscription (configured via CDK context `alert_email`)
+        self.alerts_topic = sns.Topic(
+            self, "ErrorAlertsTopic",
+            display_name="PublishFeed Error Alerts",
+        )
+
+        alert_email = self.node.try_get_context("alert_email")
+        if alert_email:
+            self.alerts_topic.add_subscription(
+                sns_subscriptions.EmailSubscription(alert_email)
+            )
+
+        sns_action = cloudwatch_actions.SnsAction(self.alerts_topic)
+
+        # Metric Filter & Alarm for caught LLM summarization errors in PublishFeedFunction
+        logs.MetricFilter(
+            self, "LLMSummarizationErrorMetricFilter",
+            log_group=self.publish_function.log_group,
+            metric_namespace="PublishFeed",
+            metric_name="LLMSummarizationErrors",
+            filter_pattern=logs.FilterPattern.literal('"LLM_SUMMARIZATION_ERROR"'),
+            metric_value="1",
+        )
+
+        llm_error_alarm = cloudwatch.Alarm(
+            self, "LLMSummarizationErrorAlarm",
+            alarm_description="Triggers when LLM summarization fails in PublishFeedFunction.",
+            metric=cloudwatch.Metric(
+                namespace="PublishFeed",
+                metric_name="LLMSummarizationErrors",
+                statistic="Sum",
+                period=Duration.minutes(5),
+            ),
+            threshold=1,
+            evaluation_periods=1,
+            comparison_operator=cloudwatch.ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
+            treat_missing_data=cloudwatch.TreatMissingData.NOT_BREACHING,
+        )
+        llm_error_alarm.add_alarm_action(sns_action)
+
+        # Alarms for unhandled Lambda execution errors
+        for alarm_id, description, fn in [
+            (
+                "PublishFunctionErrorAlarm",
+                "Triggers on unhandled errors in PublishFeedFunction.",
+                self.publish_function,
+            ),
+            (
+                "FetchFunctionErrorAlarm",
+                "Triggers on unhandled errors in FetchFeedFunction.",
+                self.fetch_function,
+            ),
+        ]:
+            alarm = cloudwatch.Alarm(
+                self, alarm_id,
+                alarm_description=description,
+                metric=fn.metric_errors(
+                    period=Duration.minutes(5),
+                    statistic="Sum",
+                ),
+                threshold=1,
+                evaluation_periods=1,
+                comparison_operator=cloudwatch.ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
+                treat_missing_data=cloudwatch.TreatMissingData.NOT_BREACHING,
+            )
+            alarm.add_alarm_action(sns_action)
+
+        CfnOutput(
+            self, "ErrorAlertsTopicArn",
+            value=self.alerts_topic.topic_arn,
+            description="SNS topic ARN for CloudWatch error alerts",
+        )

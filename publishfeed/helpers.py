@@ -1,3 +1,4 @@
+import logging
 import os
 import re
 import requests
@@ -153,41 +154,13 @@ class RSSContentHelper(Helper):
         
         from atproto import client_utils
 
+        summary = ""
         if article_text:
             summary = strip_wrapping_quotes(summarize_text(article_text))
-            
-            # Post to LinkedIn 
-            ln_secrets = self.config_loader.load_linkedin_secrets()
-            if ln_secrets:
-                try:
-                    # We expect ln_secrets to have 'access_token'
-                    # Or we might need to adapt ln_headers to accept the token directly
-                    # The original ln_headers took access_token as arg.
-                    access_token = ln_secrets.get('access_token')
-                    if access_token:
-                        linkedin_headers = ln_headers(access_token)
-                        user_info = ln_user_info(linkedin_headers)
-                        urn = user_info['id']
-                        author = f"urn:li:person:{urn}"
-                        api_url = "https://api.linkedin.com/rest/posts"
-                        
-                        posted = post_2_linkedin_new(
-                            rsscontent['title'],
-                            rsscontent['url'],
-                            summary,
-                            author,
-                            api_url,
-                            linkedin_headers
-                        )
-                        if posted:
-                            print("Posted to LinkedIn.")
-                        else:
-                            print("Failed to post to LinkedIn (see status above).")
-                    else:
-                        print("LinkedIn access_token not found in secrets.")
-                except Exception as e:
-                    print(f"Error posting to LinkedIn: {e}")
-            
+
+        if summary:
+            self._post_to_linkedin(rsscontent['title'], rsscontent['url'], summary)
+
             max_body_length = self._calculate_max_post_body_length(include_hashtags=False)
             if len(summary) > max_body_length:
                 tweet_body = summary[:max_body_length].rsplit(" ", 1)[0]
@@ -198,34 +171,15 @@ class RSSContentHelper(Helper):
             append_text_with_hashtags(tb, tweet_body)
             tweet_text = tb
         else:
-            # Fallback
-            
-            # Post to LinkedIn (Fallback content)
-            ln_secrets = self.config_loader.load_linkedin_secrets()
-            if ln_secrets:
-                try:
-                    access_token = ln_secrets.get('access_token')
-                    if access_token:
-                        linkedin_headers = ln_headers(access_token)
-                        user_info = ln_user_info(linkedin_headers)
-                        urn = user_info['id']
-                        author = f"urn:li:person:{urn}"
-                        api_url = "https://api.linkedin.com/rest/posts"
-                        
-                        posted = post_2_linkedin_new(
-                            rsscontent['title'],
-                            rsscontent['url'],
-                            content,
-                            author,
-                            api_url,
-                            linkedin_headers
-                        )
-                        if posted:
-                            print("Posted to LinkedIn (Fallback).")
-                        else:
-                            print("Failed to post to LinkedIn (Fallback) (see status above).")
-                except Exception as e:
-                    print(f"Error posting to LinkedIn: {e}")
+            if article_text:
+                logging.warning(
+                    "LLM summary was empty for %s; falling back to title + hashtags.",
+                    rsscontent['url'],
+                )
+
+            self._post_to_linkedin(
+                rsscontent['title'], rsscontent['url'], content, is_fallback=True
+            )
 
             body_length = self._calculate_max_post_body_length(include_hashtags=True)
             tweet_body = content[:body_length]
@@ -247,6 +201,40 @@ class RSSContentHelper(Helper):
             
         except Exception as e:
             print(f"Error posting to Bluesky: {e}")
+
+    def _post_to_linkedin(self, title, url, text, is_fallback=False):
+        """Post the given article and body text to LinkedIn if credentials exist."""
+        ln_secrets = self.config_loader.load_linkedin_secrets()
+        if not ln_secrets:
+            return
+
+        suffix = " (Fallback)" if is_fallback else ""
+        try:
+            access_token = ln_secrets.get('access_token')
+            if not access_token:
+                print("LinkedIn access_token not found in secrets.")
+                return
+
+            linkedin_headers = ln_headers(access_token)
+            user_info = ln_user_info(linkedin_headers)
+            urn = user_info['id']
+            author = f"urn:li:person:{urn}"
+            api_url = "https://api.linkedin.com/rest/posts"
+
+            posted = post_2_linkedin_new(
+                title,
+                url,
+                text,
+                author,
+                api_url,
+                linkedin_headers,
+            )
+            if posted:
+                print(f"Posted to LinkedIn{suffix}.")
+            else:
+                print(f"Failed to post to LinkedIn{suffix} (see status above).")
+        except Exception as e:
+            print(f"Error posting to LinkedIn: {e}")
 
     def _calculate_max_post_body_length(self, include_hashtags=True):
         """Calculate maximum length for post body on Bluesky.
