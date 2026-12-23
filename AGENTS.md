@@ -17,6 +17,9 @@ graph TD
     LP -->|read secrets| SSM[AWS SSM Parameter Store]
     LP -->|post| BS[Bluesky API]
     LP -->|post| LI[LinkedIn API]
+    LF -->|Errors metric| CW[CloudWatch Alarms]
+    LP -->|Errors metric & LLM_SUMMARIZATION_ERROR log filter| CW
+    CW -->|notify| SNS[SNS Email Topic]
 ```
 
 ### Infrastructure (AWS CDK)
@@ -30,6 +33,10 @@ The CDK stack is defined in [stack.py](file:///home/herrsergio/my_publishfeed/pu
 *   **Lambda Functions** (`FetchFeedFunction` & `PublishFeedFunction`):
     *   Packaged using Docker container images based on the official `public.ecr.aws/lambda/python:3.11` base image.
     *   Scheduled via EventBridge (Fetch: daily, Publish: every 2 hours).
+*   **Monitoring & Alerting (CloudWatch + SNS)**:
+    *   **SNS Topic (`ErrorAlertsTopic`)**: Subscribes the email provided via CDK context (`alert_email`, e.g. `cdk deploy -c alert_email=you@example.com` or `cdk/cdk.json`).
+    *   **Log Metric Filter (`LLMSummarizationErrorMetricFilter`)**: Watches `PublishFeedFunction`'s log group for `"LLM_SUMMARIZATION_ERROR"` and emits `PublishFeed/LLMSummarizationErrors`.
+    *   **CloudWatch Alarms**: `LLMSummarizationErrorAlarm` (on `PublishFeed/LLMSummarizationErrors`), `PublishFunctionErrorAlarm`, and `FetchFunctionErrorAlarm` (on Lambda `Errors` metrics), all with `TreatMissingData.NOT_BREACHING` wired to `ErrorAlertsTopic`. Scraping failures in `extract_article_text` are intentionally excluded.
 
 ---
 
@@ -57,11 +64,12 @@ The CDK stack is defined in [stack.py](file:///home/herrsergio/my_publishfeed/pu
 
 ### LLM Summarization with Mellea (`mellea` + `litellm`)
 *   **Module**: Summarization in [llm_helpers.py](publishfeed/llm_helpers.py); validation in [validators.py](publishfeed/validators.py).
-*   **Purpose**: Generate concise social media posts from article text using OpenAI (GPT-3.5-turbo via LiteLLM).
+*   **Purpose**: Generate concise social media posts from article text using OpenAI via LiteLLM (`OPENAI_MODEL_ID` env var, defaulting to `openai/gpt-5.4-nano`).
 *   **Validation**: Uses Mellea's `Requirement` with `simple_validate()` to enforce third-person perspective. If first-person pronouns or phrases (e.g., "we", "our", "join us", "let's") are detected, Mellea automatically retries generation up to 3 times.
 *   **Key function**: `summarize_text(text, max_tokens=100, max_retries=3)` in `llm_helpers.py`.
+*   **Error Logging & Fallback**: When `summarize_text()` encounters an exception (such as a deprecated model, missing API key, or API failure) or receives an empty `result.value`, it logs `LLM_SUMMARIZATION_ERROR` (triggering `LLMSummarizationErrorAlarm`) and returns `""`. Callers in [helpers.py](publishfeed/helpers.py) (`RSSContentHelper.tweet_rsscontent`) fall back to posting `title + hashtags` rather than posting an empty summary.
 *   **Validator**: `no_first_person_pronouns(text)` in `validators.py` uses regex patterns with word boundaries to detect pronouns without false positives (e.g., "discuss" contains "us" but should pass).
-*   **API Key**: Loaded via `load_openai_key()` from `openai_key.txt`, `OPENAI_KEY` env var, or SSM `/rss-feed/global/openai_key`. Set as `OPENAI_API_KEY` env var for LiteLLM.
+*   **API Key**: Loaded via `load_openai_key()` from `openai_key.txt`, `OPENAI_KEY`/`OPENAI_API_KEY` env vars, or SSM `/rss-feed/global/openai_key`. Set as `OPENAI_API_KEY` env var for LiteLLM.
 
 ### Legacy Code Notice
 *   `models.py`, `tests.py`, and `main.py` contain legacy local SQLite code. The active system runs entirely on AWS DynamoDB + SSM. 
@@ -84,4 +92,15 @@ When configuration changes in [feeds.yml](file:///home/herrsergio/my_publishfeed
 Run the local Bluesky test script to verify credentials and posting functionality:
 ```bash
 BLUESKY_HANDLE="your.handle" BLUESKY_PASSWORD="your-app-password" /home/herrsergio/my_publishfeed/publishfeed-venv/bin/python publishfeed/management/test_local_post.py
+```
+
+### Unit Tests
+Run unit tests from `publishfeed/tests` (running from `publishfeed/` hits the legacy `tests.py` module name):
+```bash
+cd publishfeed/tests && /home/herrsergio/my_publishfeed/publishfeed-venv/bin/python -m unittest discover -v
+```
+
+### CDK Deployment with Alerts
+```bash
+cd cdk && cdk deploy -c alert_email=you@example.com
 ```

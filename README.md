@@ -37,6 +37,7 @@ It is designed to run on AWS Lambda, scheduled via EventBridge, using DynamoDB f
     -   **DynamoDB Tables**: `RSSContent` (articles) and `FeedConfigurations` (settings).
     -   **Lambda Functions**: Docker Python functions (`public.ecr.aws/lambda/python:3.11`) for Fetching and Publishing.
     -   **EventBridge Rules**: Schedules Fetch (daily) and Publish (every 2 hours).
+    -   **CloudWatch Alarms & SNS**: Monitors `PublishFeedFunction` logs for `LLM_SUMMARIZATION_ERROR` (via a Logs Metric Filter) and monitors unhandled `Errors` metrics on both Lambdas, sending email notifications through an SNS topic (`ErrorAlertsTopic`).
 -   **SSM Parameter Store**: Securely stores Bluesky, LinkedIn, and OpenAI credentials.
 
 # Installation & Deployment
@@ -58,9 +59,11 @@ It is designed to run on AWS Lambda, scheduled via EventBridge, using DynamoDB f
     ```bash
     cd cdk
     cdk bootstrap # (If first time using CDK in this region)
-    cdk deploy
+    cdk deploy -c alert_email=you@example.com
     ```
-    **Important**: Note the Outputs `RssFeedStack.RSSContentTableName` and `RssFeedStack.FeedConfigurationsTableName`. You will need them.
+    **Important**:
+    -   Note the Outputs `RssFeedStack.RSSContentTableName` and `RssFeedStack.FeedConfigurationsTableName`. You will need them.
+    -   Passing `-c alert_email=...` (or adding `"alert_email": "you@example.com"` under `"context"` in `cdk/cdk.json`) subscribes your email to `ErrorAlertsTopic`. Click **Confirm subscription** in the confirmation email sent by AWS SNS to start receiving alerts.
 
 # Configuration
 
@@ -87,6 +90,11 @@ TechnologyFeeds: # Feed ID
 -   **Bluesky**: Defined inside `feeds.yml` under the `bluesky` section.
 -   **LinkedIn**: Defined in `ln_credentials.json` (optional).
 -   **OpenAI**: Defined in `openai_key.txt` (required for AI-generated summaries via Mellea/LiteLLM).
+
+## OpenAI Model & Summarization Fallback
+Summarization uses `openai/gpt-5.4-nano` by default via LiteLLM (`DEFAULT_OPENAI_MODEL_ID` in [llm_helpers.py](publishfeed/llm_helpers.py)) and can be overridden without rebuilding the image by setting the `OPENAI_MODEL_ID` environment variable on `PublishFeedFunction`.
+
+If summarization fails (for example, due to a deprecated model or API error) or returns empty output, `summarize_text()` logs `LLM_SUMMARIZATION_ERROR`—which triggers the CloudWatch alarm and SNS email—and `helpers.py` falls back to posting the article's `title + hashtags` instead of an empty summary.
 
 ## LinkedIn API Version
 LinkedIn's versioned REST API requires a `LinkedIn-Version` header in `YYYYMM` format, and each version is only active for about 12 months. An expired version causes posts to fail with `HTTP 426 NONEXISTENT_VERSION`.
@@ -122,10 +130,14 @@ python publishfeed/management/migrate_db.py databases/rss_TechnologyFeeds.db Tec
 
 To update the code:
 1.  Modify the Python files in `publishfeed/publishfeed/`.
-2.  Redeploy with CDK to rebuild the Docker image:
+2.  Run unit tests:
+    ```bash
+    cd publishfeed/tests && python -m unittest discover -v
+    ```
+3.  Redeploy with CDK to rebuild the Docker image:
     ```bash
     cd cdk
-    cdk deploy
+    cdk deploy -c alert_email=you@example.com
     ```
 
 # License

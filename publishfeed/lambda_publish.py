@@ -1,6 +1,11 @@
-import boto3
+import logging
 import os
+import boto3
 from helpers import RSSContentHelper
+
+logger = logging.getLogger()
+logger.setLevel(logging.INFO)
+
 
 def handler(event, context):
     dynamodb = boto3.resource('dynamodb')
@@ -10,15 +15,15 @@ def handler(event, context):
     response = config_table.scan()
     feeds = response.get('Items', [])
     
-    print(f"Found {len(feeds)} feeds to process.")
+    logger.info("Found %d feeds to process.", len(feeds))
 
     for feed in feeds:
         feed_id = feed['feed_id']
-        print(f"Publishing feed: {feed_id}")
+        logger.info("Publishing feed: %s", feed_id)
         try:
             helper = RSSContentHelper(feed_id)
             helper.tweet_rsscontent()
         except Exception as e:
-            print(f"Error publishing feed {feed_id}: {e}")
+            logger.error("Error publishing feed %s: %s", feed_id, e, exc_info=True)
         
     return {"statusCode": 200, "body": "Publish complete"}
