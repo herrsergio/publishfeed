@@ -387,6 +387,7 @@ STYLE:
 - Lead with the key insight or fact.
 - Casual but professional tone.
 - Do not wrap the post in quotation marks.
+- Do not use em dashes.
 
 GOOD EXAMPLE:
 Kubernetes 1.30 introduces native sidecar containers, simplifying service mesh deployments. 🚀☸️ #Kubernetes #DevOps #CloudNative

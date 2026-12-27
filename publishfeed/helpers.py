@@ -3,8 +3,8 @@ import os
 import re
 import requests
 import feedparser
-from datetime import datetime
-from time import mktime
+from datetime import date, datetime, timezone
+from email.utils import parsedate_to_datetime
 
 import config
 from dynamo_ops import DynamoDBOps
@@ -34,6 +34,55 @@ def append_text_with_hashtags(tb, text):
             tb.text(segment)
 
 
+def _get_entry_field(entry, field):
+    """Read a field from either a dict or an attribute-based feed entry."""
+    if isinstance(entry, dict):
+        return entry.get(field)
+    return getattr(entry, field, None)
+
+
+def _parse_entry_date(entry):
+    """Extract a naive UTC datetime from a feedparser entry, or None if unavailable."""
+    for field in ('published_parsed', 'updated_parsed', 'created_parsed'):
+        parsed = _get_entry_field(entry, field)
+        if parsed:
+            return datetime(*parsed[:6])
+
+    for field in ('published', 'updated', 'created'):
+        raw = _get_entry_field(entry, field)
+        if not raw or not isinstance(raw, str):
+            continue
+        raw_str = raw.strip()
+        try:
+            dt = datetime.fromisoformat(raw_str.replace('Z', '+00:00'))
+        except ValueError:
+            try:
+                dt = parsedate_to_datetime(raw_str)
+            except (TypeError, ValueError):
+                dt = None
+        if dt is not None:
+            if dt.tzinfo is not None:
+                dt = dt.astimezone(timezone.utc).replace(tzinfo=None)
+            return dt
+
+    return None
+
+
+def _parse_min_date(min_date_val):
+    """Parse min_date (YYYY-MM-DD string or date) into a datetime.date, or None."""
+    if not min_date_val:
+        return None
+    if isinstance(min_date_val, datetime):
+        return min_date_val.date()
+    if isinstance(min_date_val, date):
+        return min_date_val
+    try:
+        return date.fromisoformat(str(min_date_val).strip()[:10])
+    except ValueError:
+        logging.warning("Invalid min_date %r; ignoring date filter.", min_date_val)
+        return None
+
+
 class Helper:
     def __init__(self, feed_id):
         self.feed_id = feed_id
@@ -49,6 +98,7 @@ class Helper:
 class FeedSetHelper(Helper):
     def get_pages_from_feeds(self):
         urls = self.feed_config.get('urls', [])
+        min_date = _parse_min_date(self.feed_config.get('min_date'))
         
         headers = {
             "User-Agent": (
@@ -82,11 +132,17 @@ class FeedSetHelper(Helper):
                             continue
 
                         try:
-                            # Parse date
-                            if hasattr(entry, 'published_parsed') and entry.published_parsed:
-                                item_date = datetime.fromtimestamp(mktime(entry.published_parsed))
-                            else:
+                            # Parse date (checking published, updated, created before falling back to now)
+                            item_date = _parse_entry_date(entry)
+                            if item_date is None:
+                                logging.warning(
+                                    "No date found for entry %r; defaulting to current time.",
+                                    item_url,
+                                )
                                 item_date = datetime.now()
+                            elif min_date and item_date.date() < min_date:
+                                print(f"      - Skipped (Before min_date {min_date}): {item_title}")
+                                continue
 
                             item = {
                                 'url': item_url,

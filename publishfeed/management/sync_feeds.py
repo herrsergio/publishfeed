@@ -1,6 +1,7 @@
 #!/usr/bin/env python
 import os
 import sys
+from datetime import date, datetime
 import yaml
 import boto3
 import json
@@ -47,12 +48,21 @@ def sync_feeds(region, table_name):
         print(f"Processing {feed_id}...")
         
         # 1. Update Config in DynamoDB
-        # Exclude 'twitter' key from config stored in DB (it contains secrets)
+        # Exclude 'bluesky' key from config stored in DB (it contains secrets)
+        raw_min_date = data.get('min_date', '')
+        if isinstance(raw_min_date, (date, datetime)):
+            min_date = raw_min_date.strftime('%Y-%m-%d')
+        elif raw_min_date:
+            min_date = str(raw_min_date).strip()
+            date.fromisoformat(min_date)
+        else:
+            min_date = ''
+
         config_item = {
             'feed_id': feed_id,
             'urls': data.get('urls', []),
             'hashtags': data.get('hashtags', ''),
-            'min_date': data.get('min_date', '') # Optional date filter
+            'min_date': min_date # Optional date filter
         }
         
         config_table.put_item(Item=config_item)
