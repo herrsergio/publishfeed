@@ -13,11 +13,30 @@ from mellea import MelleaSession
 from mellea.backends.litellm import LiteLLMBackend
 from mellea.stdlib.requirements import Requirement, simple_validate
 from mellea.stdlib.sampling import RejectionSamplingStrategy
-from validators import no_first_person_pronouns
+from validators import no_first_person_pronouns, valid_summary_format
 
 _mellea_session = None
 LLM_ERROR_TAG = "LLM_SUMMARIZATION_ERROR"
 DEFAULT_OPENAI_MODEL_ID = "openai/gpt-5.4-nano"
+DEFAULT_MAX_TOKENS = 500
+MAX_ARTICLE_CHARS = 12000
+
+
+def _clean_soup(soup):
+    """Remove non-article HTML elements from a BeautifulSoup tree."""
+    for element in soup(
+        [
+            "script",
+            "style",
+            "nav",
+            "header",
+            "footer",
+            "aside",
+            "iframe",
+            "noscript",
+        ]
+    ):
+        element.decompose()
 
 
 def _get_model_id():
@@ -148,21 +167,7 @@ def _extract_with_advanced_requests(url):
             response.raise_for_status()
 
             soup = BeautifulSoup(response.content, "html.parser")
-
-            # Remove unwanted elements
-            for element in soup(
-                [
-                    "script",
-                    "style",
-                    "nav",
-                    "header",
-                    "footer",
-                    "aside",
-                    "iframe",
-                    "noscript",
-                ]
-            ):
-                element.decompose()
+            _clean_soup(soup)
 
             # Try to find main content areas
             content_selectors = [
@@ -268,7 +273,8 @@ def extract_article_text(url):
         )
         if response.status_code == 200:
             soup = BeautifulSoup(response.content, "html.parser")
-            text = soup.get_text(strip=True)
+            _clean_soup(soup)
+            text = soup.get_text(separator=" ", strip=True)
             if len(text) > 100:
                 logging.info("Successfully extracted with curl-like request")
                 return text
@@ -367,18 +373,25 @@ def _get_mellea_session():
     return _mellea_session
 
 
-def summarize_text(text, max_tokens=100, max_retries=3):
+def summarize_text(text, max_tokens=DEFAULT_MAX_TOKENS, max_retries=3):
     """Summarize article text for social media with CTAs, emojis, and hashtags.
 
-    Uses Mellea to validate that generated content contains no first-person
-    pronouns, automatically retrying if validation fails.
+    Uses Mellea to validate third-person perspective, completeness, length,
+    hashtags, and formatting, automatically retrying if validation fails.
     """
     if not text:
         return ""
 
     model_id = _get_model_id()
+    article_text = text[:MAX_ARTICLE_CHARS]
     try:
         session = _get_mellea_session()
+        logging.info(
+            "Summarizing article text (%d chars, sent %d chars) with model=%s",
+            len(text),
+            len(article_text),
+            model_id,
+        )
 
         prompt = """Summarize this article as a third-party social media post (under 250 characters).
 
@@ -404,12 +417,16 @@ Article:
                 "No first-person pronouns (I, we, my, our, us, etc.) or phrases like 'Join us', 'We created'.",
                 validation_fn=simple_validate(no_first_person_pronouns),
             ),
+            Requirement(
+                "Complete summary (40-290 chars), includes hashtags, and contains no em dashes.",
+                validation_fn=simple_validate(valid_summary_format),
+            ),
         ]
 
         result = session.instruct(
             prompt,
             requirements=requirements,
-            user_variables={"article_text": text},
+            user_variables={"article_text": article_text},
             strategy=RejectionSamplingStrategy(loop_budget=max_retries),
             model_options={"max_tokens": max_tokens, "temperature": 0.8},
         )
@@ -422,6 +439,22 @@ Article:
                 model_id,
                 max_retries,
             )
+            return ""
+
+        # Final guard in case Mellea exhausted retries and returned the last attempt
+        for check_fn in (no_first_person_pronouns, valid_summary_format):
+            passed, reason = check_fn(summary)
+            if not passed:
+                logging.error(
+                    "%s model=%s: LLM summary failed validation (%s): %r",
+                    LLM_ERROR_TAG,
+                    model_id,
+                    reason,
+                    summary,
+                )
+                return ""
+
+        logging.info("Generated summary (%d chars)", len(summary))
         return summary
 
     except Exception as e:

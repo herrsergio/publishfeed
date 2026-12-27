@@ -148,6 +148,36 @@ class TestSummarizeTextErrorLogging(unittest.TestCase):
         mock_backend.assert_called_once_with(model_id="openai/gpt-4.1-nano")
         self.assertEqual(result, "Kubernetes 1.30 ships native sidecars. #K8s")
 
+    def test_rejects_truncated_summary_and_logs_error(self):
+        mock_session = MagicMock()
+        mock_session.instruct.return_value = MagicMock(value="BigQuery’s AI.AGG")
+
+        with patch.object(llm_helpers, "_get_mellea_session", return_value=mock_session):
+            with self.assertLogs(level="ERROR") as logs_ctx:
+                result = llm_helpers.summarize_text("Long article body about BigQuery AI.")
+
+        self.assertEqual(result, "")
+        self.assertIn(llm_helpers.LLM_ERROR_TAG, "\n".join(logs_ctx.output))
+
+    def test_uses_expanded_default_token_budget_and_caps_article_text(self):
+        mock_session = MagicMock()
+        mock_session.instruct.return_value = MagicMock(
+            value="BigQuery AI adds AI.AGG for unstructured table insights. 🚀 #BigQuery #AI"
+        )
+        long_text = "x" * (llm_helpers.MAX_ARTICLE_CHARS + 500)
+
+        with patch.object(llm_helpers, "_get_mellea_session", return_value=mock_session):
+            result = llm_helpers.summarize_text(long_text)
+
+        self.assertIn("#BigQuery", result)
+        call_kwargs = mock_session.instruct.call_args.kwargs
+        self.assertEqual(call_kwargs["model_options"]["max_tokens"], llm_helpers.DEFAULT_MAX_TOKENS)
+        self.assertGreaterEqual(call_kwargs["model_options"]["max_tokens"], 500)
+        self.assertEqual(
+            len(call_kwargs["user_variables"]["article_text"]),
+            llm_helpers.MAX_ARTICLE_CHARS,
+        )
+
 
 class TestEmptySummaryFallback(unittest.TestCase):
     """Tests that RSSContentHelper falls back to title + hashtags on empty summary."""

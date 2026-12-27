@@ -68,3 +68,40 @@ def no_first_person_pronouns(text: str) -> Tuple[bool, str]:
 def get_all_first_person_matches(text: str) -> List[str]:
     """Return all first-person matches in the text (for debugging/logging)."""
     return _FIRST_PERSON_REGEX.findall(text)
+
+
+_HASHTAG_WITH_LETTER_RE = re.compile(r'#\w*[A-Za-z]\w*')
+
+
+def valid_summary_format(
+    text: str, min_length: int = 40, max_length: int = 290
+) -> Tuple[bool, str]:
+    """Check that summary is complete, within length bounds, and has hashtags.
+
+    Prevents truncated fragments (e.g. from hitting token limits) or
+    oversized posts from being accepted.
+    """
+    stripped = (text or "").strip()
+    if len(stripped) < min_length:
+        return (
+            False,
+            f"Summary is too short ({len(stripped)} chars). Write a complete "
+            f"insight with emojis and 2-4 hashtags (at least {min_length} chars).",
+        )
+    if len(stripped) > max_length:
+        return (
+            False,
+            f"Summary is too long ({len(stripped)} chars). Keep it under "
+            f"{max_length} characters including emojis and hashtags.",
+        )
+    if not _HASHTAG_WITH_LETTER_RE.search(stripped):
+        return (
+            False,
+            "Summary must include 2-4 relevant hashtags (e.g. #Cloud #AI).",
+        )
+    if "\u2014" in stripped:
+        return (
+            False,
+            "Do not use em dashes ('—'). Use commas or periods instead.",
+        )
+    return (True, "Summary format is valid.")
