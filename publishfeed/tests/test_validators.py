@@ -6,7 +6,12 @@ import os
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from validators import no_first_person_pronouns, get_all_first_person_matches
+from validators import (
+    has_emojis,
+    no_first_person_pronouns,
+    get_all_first_person_matches,
+    valid_summary_format,
+)
 
 
 class TestNoFirstPersonPronouns(unittest.TestCase):
@@ -96,6 +101,73 @@ class TestGetAllFirstPersonMatches(unittest.TestCase):
         text = "The team released a new version today."
         matches = get_all_first_person_matches(text)
         self.assertEqual(matches, [])
+
+
+class TestValidSummaryFormat(unittest.TestCase):
+    """Tests for the valid_summary_format validator."""
+
+    def test_valid_summary_passes(self):
+        text = (
+            "BigQuery AI adds AI.AGG to extract structured insights across "
+            "unstructured data tables. 🚀📊 #GoogleCloud #BigQuery #AI"
+        )
+        passed, reason = valid_summary_format(text)
+        self.assertTrue(passed, reason)
+
+    def test_allows_regular_hyphens(self):
+        text = (
+            "Open-source tools simplify third-party data pipelines at scale. "
+            "🚀 #OpenSource #Data"
+        )
+        passed, reason = valid_summary_format(text)
+        self.assertTrue(passed, reason)
+
+    def test_rejects_truncated_fragments(self):
+        for stub in ("BigQuery’s AI.AGG", "Qodo is wiring OpenAI models"):
+            passed, reason = valid_summary_format(stub)
+            self.assertFalse(passed, f"Should reject truncated stub: {stub}")
+            self.assertIn("too short", reason.lower())
+
+    def test_rejects_missing_hashtags(self):
+        text = "BigQuery now supports native document chunking and layout parsing"
+        passed, reason = valid_summary_format(text)
+        self.assertFalse(passed)
+        self.assertIn("hashtag", reason.lower())
+
+    def test_rejects_single_or_duplicate_hashtag(self):
+        for text in (
+            "BigQuery now supports native document chunking and layout parsing #BigQuery",
+            "BigQuery now supports native document chunking #BigQuery #bigquery",
+            "Read more at https://example.com/post#section for cloud details #BigQuery",
+        ):
+            passed, reason = valid_summary_format(text)
+            self.assertFalse(passed, f"Should require 2 distinct hashtags: {text}")
+            self.assertIn("2", reason)
+
+    def test_rejects_oversized_summary(self):
+        text = ("A" * 285) + " #Cloud #AI"
+        passed, reason = valid_summary_format(text)
+        self.assertFalse(passed)
+        self.assertIn("too long", reason.lower())
+
+    def test_rejects_em_dash(self):
+        text = "Qodo connects OpenAI models — speeding up code reviews. 🚀 #AI #DevTools"
+        passed, reason = valid_summary_format(text)
+        self.assertFalse(passed)
+        self.assertIn("em dash", reason.lower())
+
+
+class TestHasEmojis(unittest.TestCase):
+    """Tests for the has_emojis validator."""
+
+    def test_passes_with_emojis(self):
+        passed, _ = has_emojis("BigQuery adds native parsing. 🚀📊 #BigQuery #GCP")
+        self.assertTrue(passed)
+
+    def test_fails_without_emojis(self):
+        passed, reason = has_emojis("BigQuery adds native parsing. #BigQuery #GCP")
+        self.assertFalse(passed)
+        self.assertIn("emoji", reason.lower())
 
 
 if __name__ == '__main__':

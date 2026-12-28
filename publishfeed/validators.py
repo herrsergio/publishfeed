@@ -68,3 +68,53 @@ def no_first_person_pronouns(text: str) -> Tuple[bool, str]:
 def get_all_first_person_matches(text: str) -> List[str]:
     """Return all first-person matches in the text (for debugging/logging)."""
     return _FIRST_PERSON_REGEX.findall(text)
+
+
+_HASHTAG_WITH_LETTER_RE = re.compile(r'(?<!\w)#\w*[A-Za-z]\w*')
+_EMOJI_RE = re.compile(r'[\U0001F300-\U0001FAFF\u2600-\u27BF]')
+
+
+def has_emojis(text: str) -> Tuple[bool, str]:
+    """Check that text includes at least one emoji."""
+    if _EMOJI_RE.search(text or ""):
+        return (True, "Summary contains emojis.")
+    return (False, "Include 2-3 relevant emojis in the summary.")
+
+
+def valid_summary_format(
+    text: str,
+    min_length: int = 40,
+    max_length: int = 290,
+    min_hashtags: int = 2,
+) -> Tuple[bool, str]:
+    """Check that summary is complete, within length bounds, and has hashtags.
+
+    Prevents truncated fragments (e.g. from hitting token limits), missing
+    hashtags, or oversized posts from being accepted.
+    """
+    stripped = (text or "").strip()
+    if len(stripped) < min_length:
+        return (
+            False,
+            f"Summary is too short ({len(stripped)} chars). Write a complete "
+            f"insight with emojis and 2-4 hashtags (at least {min_length} chars).",
+        )
+    if len(stripped) > max_length:
+        return (
+            False,
+            f"Summary is too long ({len(stripped)} chars). Keep it under "
+            f"{max_length} characters including emojis and hashtags.",
+        )
+    hashtags = {tag.lower() for tag in _HASHTAG_WITH_LETTER_RE.findall(stripped)}
+    if len(hashtags) < min_hashtags:
+        return (
+            False,
+            f"Summary must include at least {min_hashtags} relevant hashtags "
+            "(e.g. #Cloud #AI).",
+        )
+    if "\u2014" in stripped:
+        return (
+            False,
+            "Do not use em dashes ('—'). Use commas or periods instead.",
+        )
+    return (True, "Summary format is valid.")

@@ -134,7 +134,7 @@ class TestSummarizeTextErrorLogging(unittest.TestCase):
     def test_uses_openai_model_id_env_var_and_returns_summary(self):
         mock_session_instance = MagicMock()
         mock_session_instance.instruct.return_value = MagicMock(
-            value="  Kubernetes 1.30 ships native sidecars. #K8s  "
+            value="  Kubernetes 1.30 ships native sidecars. 🚀 #K8s #CloudNative  "
         )
 
         with patch.object(llm_helpers, "load_openai_key", return_value="sk-test"):
@@ -146,7 +146,69 @@ class TestSummarizeTextErrorLogging(unittest.TestCase):
                         result = llm_helpers.summarize_text("Some article body text.")
 
         mock_backend.assert_called_once_with(model_id="openai/gpt-4.1-nano")
-        self.assertEqual(result, "Kubernetes 1.30 ships native sidecars. #K8s")
+        self.assertEqual(
+            result, "Kubernetes 1.30 ships native sidecars. 🚀 #K8s #CloudNative"
+        )
+
+    def test_rejects_summary_without_hashtags_and_logs_error(self):
+        mock_session = MagicMock()
+        mock_session.instruct.return_value = MagicMock(
+            value="BigQuery now supports native document chunking and layout parsing"
+        )
+
+        with patch.object(llm_helpers, "_get_mellea_session", return_value=mock_session):
+            with self.assertLogs(level="ERROR") as logs_ctx:
+                result = llm_helpers.summarize_text("Long article body about BigQuery.")
+
+        self.assertEqual(result, "")
+        self.assertIn(llm_helpers.LLM_ERROR_TAG, "\n".join(logs_ctx.output))
+
+    def test_allows_summary_with_hashtags_even_without_emojis(self):
+        mock_session = MagicMock()
+        mock_session.instruct.return_value = MagicMock(
+            value="BigQuery now supports native document chunking. #BigQuery #GoogleCloud"
+        )
+
+        with patch.object(llm_helpers, "_get_mellea_session", return_value=mock_session):
+            result = llm_helpers.summarize_text("Long article body about BigQuery.")
+
+        self.assertEqual(
+            result,
+            "BigQuery now supports native document chunking. #BigQuery #GoogleCloud",
+        )
+        # Emoji check is still passed to Mellea requirements for retries
+        call_kwargs = mock_session.instruct.call_args.kwargs
+        self.assertEqual(len(call_kwargs["requirements"]), 3)
+
+    def test_rejects_truncated_summary_and_logs_error(self):
+        mock_session = MagicMock()
+        mock_session.instruct.return_value = MagicMock(value="BigQuery’s AI.AGG")
+
+        with patch.object(llm_helpers, "_get_mellea_session", return_value=mock_session):
+            with self.assertLogs(level="ERROR") as logs_ctx:
+                result = llm_helpers.summarize_text("Long article body about BigQuery AI.")
+
+        self.assertEqual(result, "")
+        self.assertIn(llm_helpers.LLM_ERROR_TAG, "\n".join(logs_ctx.output))
+
+    def test_uses_expanded_default_token_budget_and_caps_article_text(self):
+        mock_session = MagicMock()
+        mock_session.instruct.return_value = MagicMock(
+            value="BigQuery AI adds AI.AGG for unstructured table insights. 🚀 #BigQuery #AI"
+        )
+        long_text = "x" * (llm_helpers.MAX_ARTICLE_CHARS + 500)
+
+        with patch.object(llm_helpers, "_get_mellea_session", return_value=mock_session):
+            result = llm_helpers.summarize_text(long_text)
+
+        self.assertIn("#BigQuery", result)
+        call_kwargs = mock_session.instruct.call_args.kwargs
+        self.assertEqual(call_kwargs["model_options"]["max_tokens"], llm_helpers.DEFAULT_MAX_TOKENS)
+        self.assertGreaterEqual(call_kwargs["model_options"]["max_tokens"], 500)
+        self.assertEqual(
+            len(call_kwargs["user_variables"]["article_text"]),
+            llm_helpers.MAX_ARTICLE_CHARS,
+        )
 
 
 class TestEmptySummaryFallback(unittest.TestCase):
