@@ -70,16 +70,27 @@ def get_all_first_person_matches(text: str) -> List[str]:
     return _FIRST_PERSON_REGEX.findall(text)
 
 
-_HASHTAG_WITH_LETTER_RE = re.compile(r'#\w*[A-Za-z]\w*')
+_HASHTAG_WITH_LETTER_RE = re.compile(r'(?<!\w)#\w*[A-Za-z]\w*')
+_EMOJI_RE = re.compile(r'[\U0001F300-\U0001FAFF\u2600-\u27BF]')
+
+
+def has_emojis(text: str) -> Tuple[bool, str]:
+    """Check that text includes at least one emoji."""
+    if _EMOJI_RE.search(text or ""):
+        return (True, "Summary contains emojis.")
+    return (False, "Include 2-3 relevant emojis in the summary.")
 
 
 def valid_summary_format(
-    text: str, min_length: int = 40, max_length: int = 290
+    text: str,
+    min_length: int = 40,
+    max_length: int = 290,
+    min_hashtags: int = 2,
 ) -> Tuple[bool, str]:
     """Check that summary is complete, within length bounds, and has hashtags.
 
-    Prevents truncated fragments (e.g. from hitting token limits) or
-    oversized posts from being accepted.
+    Prevents truncated fragments (e.g. from hitting token limits), missing
+    hashtags, or oversized posts from being accepted.
     """
     stripped = (text or "").strip()
     if len(stripped) < min_length:
@@ -94,10 +105,12 @@ def valid_summary_format(
             f"Summary is too long ({len(stripped)} chars). Keep it under "
             f"{max_length} characters including emojis and hashtags.",
         )
-    if not _HASHTAG_WITH_LETTER_RE.search(stripped):
+    hashtags = {tag.lower() for tag in _HASHTAG_WITH_LETTER_RE.findall(stripped)}
+    if len(hashtags) < min_hashtags:
         return (
             False,
-            "Summary must include 2-4 relevant hashtags (e.g. #Cloud #AI).",
+            f"Summary must include at least {min_hashtags} relevant hashtags "
+            "(e.g. #Cloud #AI).",
         )
     if "\u2014" in stripped:
         return (

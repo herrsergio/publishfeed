@@ -7,6 +7,7 @@ import os
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from validators import (
+    has_emojis,
     no_first_person_pronouns,
     get_all_first_person_matches,
     valid_summary_format,
@@ -128,10 +129,20 @@ class TestValidSummaryFormat(unittest.TestCase):
             self.assertIn("too short", reason.lower())
 
     def test_rejects_missing_hashtags(self):
-        text = "Qodo is wiring OpenAI models into developer workflows for faster reviews."
+        text = "BigQuery now supports native document chunking and layout parsing"
         passed, reason = valid_summary_format(text)
         self.assertFalse(passed)
         self.assertIn("hashtag", reason.lower())
+
+    def test_rejects_single_or_duplicate_hashtag(self):
+        for text in (
+            "BigQuery now supports native document chunking and layout parsing #BigQuery",
+            "BigQuery now supports native document chunking #BigQuery #bigquery",
+            "Read more at https://example.com/post#section for cloud details #BigQuery",
+        ):
+            passed, reason = valid_summary_format(text)
+            self.assertFalse(passed, f"Should require 2 distinct hashtags: {text}")
+            self.assertIn("2", reason)
 
     def test_rejects_oversized_summary(self):
         text = ("A" * 285) + " #Cloud #AI"
@@ -144,6 +155,19 @@ class TestValidSummaryFormat(unittest.TestCase):
         passed, reason = valid_summary_format(text)
         self.assertFalse(passed)
         self.assertIn("em dash", reason.lower())
+
+
+class TestHasEmojis(unittest.TestCase):
+    """Tests for the has_emojis validator."""
+
+    def test_passes_with_emojis(self):
+        passed, _ = has_emojis("BigQuery adds native parsing. 🚀📊 #BigQuery #GCP")
+        self.assertTrue(passed)
+
+    def test_fails_without_emojis(self):
+        passed, reason = has_emojis("BigQuery adds native parsing. #BigQuery #GCP")
+        self.assertFalse(passed)
+        self.assertIn("emoji", reason.lower())
 
 
 if __name__ == '__main__':

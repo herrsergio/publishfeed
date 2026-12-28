@@ -13,7 +13,7 @@ from mellea import MelleaSession
 from mellea.backends.litellm import LiteLLMBackend
 from mellea.stdlib.requirements import Requirement, simple_validate
 from mellea.stdlib.sampling import RejectionSamplingStrategy
-from validators import no_first_person_pronouns, valid_summary_format
+from validators import has_emojis, no_first_person_pronouns, valid_summary_format
 
 _mellea_session = None
 LLM_ERROR_TAG = "LLM_SUMMARIZATION_ERROR"
@@ -418,8 +418,12 @@ Article:
                 validation_fn=simple_validate(no_first_person_pronouns),
             ),
             Requirement(
-                "Complete summary (40-290 chars), includes hashtags, and contains no em dashes.",
+                "Complete summary (40-290 chars), includes at least 2 hashtags, and contains no em dashes.",
                 validation_fn=simple_validate(valid_summary_format),
+            ),
+            Requirement(
+                "Includes 2-3 relevant emojis.",
+                validation_fn=simple_validate(has_emojis),
             ),
         ]
 
