@@ -3,6 +3,7 @@ import os
 import re
 import requests
 import feedparser
+from bs4 import BeautifulSoup
 from datetime import date, datetime, timezone
 from email.utils import parsedate_to_datetime
 
@@ -19,6 +20,43 @@ from text_utils import strip_wrapping_quotes
 # Matches "#word" style hashtags so they can be rendered as clickable
 # AT Protocol tag facets instead of plain text.
 HASHTAG_RE = re.compile(r'(#\w+)')
+MAX_FEED_CONTENT_CHARS = 2500
+MIN_FEED_CONTENT_CHARS = 50
+
+
+def _html_to_plain_text(raw_html):
+    """Strip HTML tags and normalize whitespace."""
+    if not raw_html or not isinstance(raw_html, str):
+        return ""
+    soup = BeautifulSoup(raw_html, "html.parser")
+    for element in soup(["script", "style", "noscript"]):
+        element.decompose()
+    return " ".join(soup.get_text(separator=" ", strip=True).split())
+
+
+def _extract_entry_feed_content(entry, max_chars=MAX_FEED_CONTENT_CHARS):
+    """Extract capped plain text from feedparser entry content or summary."""
+    candidates = []
+    content_list = _get_entry_field(entry, 'content')
+    if isinstance(content_list, list):
+        for part in content_list:
+            val = part.get('value') if isinstance(part, dict) else getattr(part, 'value', None)
+            text = _html_to_plain_text(val)
+            if text:
+                candidates.append(text)
+
+    for field in ('summary', 'description'):
+        text = _html_to_plain_text(_get_entry_field(entry, field))
+        if text:
+            candidates.append(text)
+
+    if not candidates:
+        return ""
+
+    best = max(candidates, key=len)
+    if len(best) < MIN_FEED_CONTENT_CHARS:
+        return ""
+    return best[:max_chars]
 
 
 def append_text_with_hashtags(tb, text):
@@ -151,6 +189,9 @@ class FeedSetHelper(Helper):
                                 'status': 'unpublished',
                                 'feed_id': self.feed_id # Track source feed
                             }
+                            feed_content = _extract_entry_feed_content(entry)
+                            if feed_content:
+                                item['feed_content'] = feed_content
                             new_items.append(item)
                             print(f"      + New Item: {item_title}")
                             
@@ -206,13 +247,23 @@ class RSSContentHelper(Helper):
 
         # OpenAI Summary
         article_text = extract_article_text(rsscontent['url'])
+        feed_content = rsscontent.get('feed_content', '')
+        source_text = article_text
+        if not source_text and feed_content:
+            logging.info(
+                "Using RSS feed_content fallback (%d chars) for %s",
+                len(feed_content),
+                rsscontent['url'],
+            )
+            source_text = f"Title: {rsscontent['title']}\n\n{feed_content}"
+
         tweet_text = None
         
         from atproto import client_utils
 
         summary = ""
-        if article_text:
-            summary = strip_wrapping_quotes(summarize_text(article_text))
+        if source_text:
+            summary = strip_wrapping_quotes(summarize_text(source_text))
 
         if summary:
             self._post_to_linkedin(rsscontent['title'], rsscontent['url'], summary)
@@ -227,7 +278,7 @@ class RSSContentHelper(Helper):
             append_text_with_hashtags(tb, tweet_body)
             tweet_text = tb
         else:
-            if article_text:
+            if source_text:
                 logging.warning(
                     "LLM summary was empty for %s; falling back to title + hashtags.",
                     rsscontent['url'],

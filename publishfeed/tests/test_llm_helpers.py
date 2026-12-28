@@ -285,5 +285,141 @@ class TestEmptySummaryFallback(unittest.TestCase):
         mock_bsky_cls.return_value.update_status.assert_called_once()
 
 
+class TestFeedContentFallback(unittest.TestCase):
+    """Tests for RSS feed_content extraction and fallback summarization."""
+
+    def test_extracts_and_caps_html_from_content_or_summary(self):
+        entry = types.SimpleNamespace(
+            content=[{"value": "<p>First paragraph.</p><script>bad()</script><p>" + ("a" * 3000) + "</p>"}],
+            summary="<p>Short summary</p>",
+        )
+        text = helpers._extract_entry_feed_content(entry)
+        self.assertTrue(text.startswith("First paragraph."))
+        self.assertNotIn("bad()", text)
+        self.assertEqual(len(text), helpers.MAX_FEED_CONTENT_CHARS)
+
+    def test_falls_back_to_summary_when_content_empty_and_ignores_tiny_comments(self):
+        mlm_entry = types.SimpleNamespace(
+            content=[{"value": ""}],
+            summary="In this article, learn how continuous batching improves LLM throughput.",
+        )
+        text = helpers._extract_entry_feed_content(mlm_entry)
+        self.assertIn("continuous batching", text)
+
+        hn_entry = types.SimpleNamespace(
+            summary='<a href="https://news.ycombinator.com/item?id=1">Comments</a>'
+        )
+        self.assertEqual(helpers._extract_entry_feed_content(hn_entry), "")
+
+    def test_tweet_rsscontent_uses_feed_content_when_scraping_returns_empty(self):
+        with patch("helpers.ConfigLoader") as mock_loader_cls, patch(
+            "helpers.DynamoDBOps"
+        ) as mock_db_cls:
+            mock_loader = mock_loader_cls.return_value
+            mock_loader.load_feed_config.return_value = {
+                "urls": ["https://feeds.feedburner.com/MachineLearningMastery"],
+                "hashtags": "",
+            }
+            mock_loader.load_bluesky_secrets.return_value = {
+                "handle": "test.bsky.social",
+                "password": "app-password",
+            }
+            mock_loader.load_linkedin_secrets.return_value = None
+
+            mock_db = mock_db_cls.return_value
+            mock_db.get_random_unpublished_item.return_value = {
+                "url": "https://machinelearningmastery.com/continuous-batching-and-scheduling/",
+                "title": "Continuous Batching and Scheduling",
+                "feed_content": "Continuous batching dynamically schedules LLM requests for higher GPU utilization.",
+            }
+            helper = helpers.RSSContentHelper("TechnologyFeeds")
+
+        with patch("helpers.extract_article_text", return_value=""), \
+             patch("helpers.generate_hashtags_fuzzy", return_value=["#LLM"]), \
+             patch("helpers.summarize_text", return_value="Continuous batching boosts LLM GPU throughput. 🚀 #LLM #Inference") as mock_sum, \
+             patch("helpers.Bluesky") as mock_bsky_cls:
+            helper.tweet_rsscontent()
+
+        mock_sum.assert_called_once()
+        prompt_input = mock_sum.call_args[0][0]
+        self.assertIn("Continuous Batching and Scheduling", prompt_input)
+        self.assertIn("dynamically schedules LLM requests", prompt_input)
+        mock_bsky_cls.return_value.update_status.assert_called_once()
+
+    def test_get_pages_from_feeds_persists_feed_content_and_mark_as_published_removes_it(self):
+        with patch("helpers.ConfigLoader") as mock_loader_cls, patch(
+            "helpers.DynamoDBOps"
+        ) as mock_db_cls:
+            mock_loader_cls.return_value.load_feed_config.return_value = {
+                "urls": ["https://example.com/feed"],
+                "hashtags": "",
+            }
+            mock_db = mock_db_cls.return_value
+            mock_db.check_rss_item_exists.return_value = False
+            helper = helpers.FeedSetHelper("Tech")
+
+        entry = types.SimpleNamespace(
+            link="https://example.com/article",
+            title="Blocked Article",
+            summary="<p>This article covers continuous batching for efficient LLM serving.</p>",
+        )
+        mock_resp = MagicMock(status_code=200, content=b"<rss/>")
+        mock_parsed = types.SimpleNamespace(entries=[entry])
+
+        with patch("helpers.requests.get", return_value=mock_resp), patch(
+            "helpers.feedparser.parse", return_value=mock_parsed
+        ):
+            helper.get_pages_from_feeds()
+
+        saved = mock_db.batch_write_rss_items.call_args[0][0][0]
+        self.assertIn("continuous batching", saved["feed_content"])
+
+        import dynamo_ops
+        with patch("dynamo_ops.boto3.resource") as mock_res:
+            mock_table = MagicMock()
+            mock_res.return_value.Table.return_value = mock_table
+            ops = dynamo_ops.DynamoDBOps()
+            ops.mark_as_published("https://example.com/article")
+
+        update_expr = mock_table.update_item.call_args.kwargs["UpdateExpression"]
+        self.assertIn("REMOVE feed_content", update_expr)
+
+
+class TestFastFailAccessDenied(unittest.TestCase):
+    """Tests that 403/401 responses fail fast instead of retrying all strategies."""
+
+    def test_extract_article_text_stops_after_first_403(self):
+        mock_article = MagicMock()
+        mock_article.download.side_effect = RuntimeError(
+            "Article `download()` failed with 403 Client Error: Forbidden for url: https://example.com"
+        )
+
+        with patch.object(llm_helpers.newspaper, "Article", return_value=mock_article) as mock_art_cls, \
+             patch.object(llm_helpers, "_extract_with_requests", return_value="") as mock_adv, \
+             patch.object(llm_helpers.requests, "get") as mock_curl_get:
+            result = llm_helpers.extract_article_text("https://example.com/blocked")
+
+        self.assertEqual(result, "")
+        self.assertEqual(mock_art_cls.call_count, 1)
+        mock_adv.assert_called_once()
+        mock_curl_get.assert_not_called()
+
+    def test_advanced_requests_stops_on_first_403_http_error(self):
+        import requests
+
+        mock_resp_403 = MagicMock(status_code=403)
+        http_err = requests.HTTPError("403 Client Error: Forbidden", response=mock_resp_403)
+        mock_session = MagicMock()
+        mock_session.get.side_effect = [MagicMock(status_code=200), MagicMock(raise_for_status=MagicMock(side_effect=http_err))]
+
+        with patch.object(llm_helpers.requests, "Session", return_value=mock_session), \
+             patch.object(llm_helpers.time, "sleep"):
+            result = llm_helpers._extract_with_advanced_requests("https://example.com/blocked")
+
+        self.assertEqual(result, "")
+        # Only 1 strategy attempted (homepage GET + article GET) before stopping on 403
+        self.assertEqual(mock_session.get.call_count, 2)
+
+
 if __name__ == "__main__":
     unittest.main()

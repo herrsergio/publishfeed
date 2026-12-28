@@ -109,11 +109,11 @@ class DynamoDBOps:
 
     def mark_as_published(self, url):
         """
-        Update the status of an item to published.
+        Update the status of an item to published and clear feed_content.
         """
         self.rss_table.update_item(
             Key={'url': url},
-            UpdateExpression="set #s = :s",
+            UpdateExpression="SET #s = :s REMOVE feed_content",
             ExpressionAttributeNames={'#s': 'status'},
             ExpressionAttributeValues={':s': 'published'}
         )

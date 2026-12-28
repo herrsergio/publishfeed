@@ -22,6 +22,15 @@ DEFAULT_MAX_TOKENS = 500
 MAX_ARTICLE_CHARS = 12000
 
 
+def _is_access_denied(exc):
+    """Return True when an exception indicates HTTP 401/403 access denial."""
+    response = getattr(exc, "response", None)
+    if response is not None and getattr(response, "status_code", None) in (401, 403):
+        return True
+    msg = str(exc)
+    return "403 Client Error" in msg or "401 Client Error" in msg
+
+
 def _clean_soup(soup):
     """Remove non-article HTML elements from a BeautifulSoup tree."""
     for element in soup(
@@ -211,6 +220,11 @@ def _extract_with_advanced_requests(url):
 
         except Exception as e:
             logging.warning("Advanced strategy %d failed: %s", i + 1, str(e))
+            if _is_access_denied(e):
+                logging.info(
+                    "Access denied for %s; skipping remaining request strategies.", url
+                )
+                break
             continue
 
     return ""
@@ -232,6 +246,7 @@ def extract_article_text(url):
     ]
 
     # First try newspaper with different user agents
+    saw_access_denied = False
     for i, user_agent in enumerate(user_agents):
         try:
             config = Config()
@@ -256,6 +271,13 @@ def extract_article_text(url):
             logging.warning(
                 "Failed to extract article with user agent %d: %s", i + 1, str(e)
             )
+            if _is_access_denied(e):
+                saw_access_denied = True
+                logging.info(
+                    "Access denied in newspaper for %s; skipping remaining user agents.",
+                    url,
+                )
+                break
             continue
 
     # Fallback to advanced requests + BeautifulSoup
@@ -265,23 +287,24 @@ def extract_article_text(url):
         logging.info("Successfully extracted article with advanced requests fallback")
         return text
 
-    # Final fallback: Try with minimal curl-like request
-    logging.info("Trying minimal curl-like request for URL: %s", url)
-    try:
-        response = requests.get(
-            url, headers={"User-Agent": "curl/7.68.0"}, timeout=10, allow_redirects=True
-        )
-        if response.status_code == 200:
-            soup = BeautifulSoup(response.content, "html.parser")
-            _clean_soup(soup)
-            text = soup.get_text(separator=" ", strip=True)
-            if len(text) > 100:
-                logging.info("Successfully extracted with curl-like request")
-                return text
-    except Exception as e:
-        logging.warning("Curl-like request failed: %s", str(e))
+    if not saw_access_denied:
+        # Final fallback: Try with minimal curl-like request
+        logging.info("Trying minimal curl-like request for URL: %s", url)
+        try:
+            response = requests.get(
+                url, headers={"User-Agent": "curl/7.68.0"}, timeout=10, allow_redirects=True
+            )
+            if response.status_code == 200:
+                soup = BeautifulSoup(response.content, "html.parser")
+                _clean_soup(soup)
+                text = soup.get_text(separator=" ", strip=True)
+                if len(text) > 100:
+                    logging.info("Successfully extracted with curl-like request")
+                    return text
+        except Exception as e:
+            logging.warning("Curl-like request failed: %s", str(e))
 
-    logging.error("All extraction attempts failed for URL: %s", url)
+    logging.warning("All extraction attempts failed for URL: %s", url)
     return ""
 
 
